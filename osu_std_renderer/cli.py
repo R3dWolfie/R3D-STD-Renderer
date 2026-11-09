@@ -1296,7 +1296,7 @@ def _render(args, settings: StdRenderSettings, beatmap, frames,
     # -8 LU hit ceiling (2026-07-31): std per-note hits had NO attenuation
     # (rode at full volume x1.0) — the loudest in-house engine. Scale them to
     # match the -18 LUFS music loudnorm drop (mirrors catch/mania 0.55->0.22).
-    HIT_CEILING = 0.40
+    HIT_CEILING = 0.22  # 2026-11-09: was 0.40 (~5 dB hot vs -18 LUFS music -> audible per-hitsound pumping on dense maps); matched to catch/mania DEFAULT_HIT_GAIN
     hs_gain = (HIT_CEILING
                * (settings.hitsound_volume / 100.0)
                * (settings.general_volume / 100.0))
