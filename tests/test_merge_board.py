@@ -40,7 +40,9 @@ def test_cached_glyphs_draw_the_same_board():
     from PIL import ImageFont
 
     def plain(name, size):
-        return ImageFont.truetype(str(merge._FONTS / name), max(6, int(size)))
+        font = ImageFont.truetype(str(merge._FONTS / name), max(6, int(size)))
+        font.set_variation_by_axes([int(name[:-4].rsplit("-", 1)[-1])])
+        return font
 
     cached = _board()
     real, merge._font = merge._font, plain

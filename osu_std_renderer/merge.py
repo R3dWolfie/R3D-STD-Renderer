@@ -103,13 +103,21 @@ def _font(name: str, size):
     a merged render. Pixels are unchanged: Pillow gets the same mask back."""
     from PIL import ImageFont
     font = ImageFont.truetype(str(_FONTS / name), max(6, int(size)))
+    weight = Path(name).stem.rsplit("-", 1)[-1]
+    try:            # these are variable fonts, regular unless told otherwise
+        font.set_variation_by_axes([int(weight)])
+    except (OSError, ValueError, NotImplementedError):
+        pass        # a FreeType without variable fonts draws them regular
     rasterize, seen = font.getmask2, {}
 
     def getmask2(text, mode="", *args, **kw):
         if mode == "RGBA":                  # colour glyphs depend on the ink
             return rasterize(text, mode, *args, **kw)
-        kw.pop("ink", None)
         key = (text, mode, args, tuple(sorted(kw.items())))
+        try:
+            hash(key)
+        except TypeError:
+            return rasterize(text, mode, *args, **kw)
         if key not in seen:
             if len(seen) >= 4096:
                 seen.clear()
@@ -526,7 +534,8 @@ def render_merge(osr_paths, beatmap_dir, output, *,
         # render that uses the same library skin dir (the bug that turned
         # R3D's FREEDOM DiVE cursor white).
         import tempfile as _tf, shutil as _sh
-        _wtmp = _tf.mkdtemp(prefix="mrgd_wskin_")
+        # Beside the output: a render node clears that folder after the job.
+        _wtmp = _tf.mkdtemp(prefix="mrgd_wskin_", dir=Path(output).resolve().parent)
         _sh.copytree(skin_dir, _wtmp, dirs_exist_ok=True)
         _whiten_skin_cursor(_wtmp)
         skin_dir = _wtmp
