@@ -736,14 +736,32 @@ def render_merge(osr_paths, beatmap_dir, output, *,
     # default on a Mac); tell ffmpeg, exactly as cli.py does. Without this a
     # merged render fed yuv bytes to a command expecting rgb24.
     from .render import gl as _gl_mod
+    # Like the solo render: the node asks for the lean preview copy, and the
+    # same ffmpeg writes it, so nothing is left to encode afterwards.
+    preview_path = None
+    if os.environ.get("R3D_PREVIEW_INLINE") == "1":
+        preview_path = Path(output).with_name(Path(output).stem + ".embed.mp4")
     cmd = build_ffmpeg_cmd(encoder=encoder, resolution=(w, h), fps=fps,
                            output_path=Path(output), audio_path=audio_path, loudnorm=False,
                            encoder_device=encoder_device, video_bitrate=video_bitrate,
+                           preview_path=preview_path,
+                           total_dur_s=(total_wall_ms / 1000.0
+                                        if preview_path is not None else None),
                            pix_fmt="yuv420p" if _gl_mod._GPU_YUV else "rgb24")
     player = ScenePlayer(scene, end_ms, speed=speed, start_ms=render_start_ms,
                          rate_fn=_breakdown_rate)
+    shown = [-1]
+
+    def progress(frac: float) -> None:
+        pct = int(frac * 100)
+        if pct != shown[0]:
+            shown[0] = pct
+            print(f"\rrendering… {pct}%", end="", file=sys.stderr, flush=True)
+
     with FfmpegPipe(cmd, recycle=spr.recycle_frame) as pipe:
-        n = RecordPipeline(fps, pipe.push).run(player, total_ms=total_wall_ms)
+        n = RecordPipeline(fps, pipe.push, progress=progress).run(
+            player, total_ms=total_wall_ms)
+    print(file=sys.stderr, flush=True)
     if audio_path is not None:
         try:
             audio_path.unlink()
