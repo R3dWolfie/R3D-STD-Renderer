@@ -60,6 +60,10 @@ import numpy as np
 from ..beatmap.objects import Slider, Spinner
 from .audio import SAMPLE_RATE, AudioError, decode_to_pcm
 
+# Gain of a hit at 100% volume, under music at -18 LUFS. Shared by the solo and
+# the overlay render; same loudness as catch and mania.
+HIT_CEILING = 0.22
+
 # §3.4 sets 1/2/3 and hitsound bits
 SET_NAMES = {1: "normal", 2: "soft", 3: "drum"}
 BIT_NORMAL, BIT_WHISTLE, BIT_FINISH, BIT_CLAP = 1, 2, 4, 8

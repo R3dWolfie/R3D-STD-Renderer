@@ -117,6 +117,8 @@ MODULES = [
     "tests.test_preview_hw",
     # the Metal renderer against the GL one (skips off a Mac)
     "tests.test_metal",
+    "tests.test_combo_search",
+    "tests.test_merge_board",
 ]
 
 

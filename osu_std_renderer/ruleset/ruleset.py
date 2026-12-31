@@ -1667,16 +1667,40 @@ class StdRuleset:
         # move can, so an already-correct raw combo is restored EXACTLY, not left
         # off by one. Monotone-safe (only ever accepts a strictly-closer
         # arrangement) and hard-capped so it can never dominate a run.
+        #
+        # The search tries up to 40000 arrangements that differ in one break.
+        # Sorting the whole map for each took minutes of CPU on long maps, so
+        # the longest run is counted instead: `(time, emitter index)` is exactly
+        # the order the stable sort gives, and a run is the number of combo
+        # increments between two breaks. `rank` holds, once per possible break,
+        # the increments before it with nothing chosen; the chosen objects are
+        # no increments, so the ones before the break are taken off again.
+        ok_key: dict[int, tuple] = {}
+        brk_key: dict[int, tuple] = {}
+        incs: list[tuple] = []
+        fixed_brks: list[tuple] = []
+        for i, e in enumerate(emitters):
+            if e[0] == "fix":
+                (incs if e[2] == FIX_INC else fixed_brks).append((e[1], i))
+            else:
+                ok_key[e[1].idx] = (_move_time(e[1], False), i)
+                brk_key[e[1].idx] = (_move_time(e[1], True), i)
+        incs = sorted([*incs, *ok_key.values()])
+        rank = {k: bisect.bisect_left(incs, k)
+                for k in (*fixed_brks, *brk_key.values())}
+
         def peak_len(sel: set[int]) -> int:
-            run = mx = 0
-            for _t, ty, _ref in ordered(sel):
-                if ty == FIX_BRK:
-                    run = 0
-                else:
-                    run += 1
-                    if run > mx:
-                        mx = run
-            return mx
+            taken = sorted(ok_key[i] for i in sel)
+            n = len(taken)
+            best = prev = j = 0
+            for b in sorted([*fixed_brks, *(brk_key[i] for i in sel)]):
+                while j < n and taken[j] < b:
+                    j += 1
+                here = rank[b] - j
+                if here - prev > best:
+                    best = here - prev
+                prev = here
+            return max(best, len(incs) - n - prev)
 
         best_dist = abs(peak_len(chosen) - T)
         # cap total trial evaluations so this can never dominate a render; sized
