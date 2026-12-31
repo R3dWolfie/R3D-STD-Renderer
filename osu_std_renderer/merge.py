@@ -92,21 +92,32 @@ def _whiten_skin_cursor(skin_dir):
         Image.merge("RGBA", (lum, lum, lum, im.split()[3])).save(p)
 
 
-def _font(mono: bool, size: int):
+# The site's own faces, shipped with the engine so every render node draws the
+# same board: JetBrains Mono for figures, Sora for names (both OFL).
+_FONTS = Path(__file__).resolve().parent / "assets" / "fonts"
+
+
+def _font(name: str, size):
+    """A board font that remembers what it has drawn. The board repeats the same
+    names, ranks and labels on every frame, and rasterizing them was a third of
+    a merged render. Pixels are unchanged: Pillow gets the same mask back."""
     from PIL import ImageFont
-    cands = ([
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ] if mono else [
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-    ])
-    for c in cands:
-        if os.path.exists(c):
-            return ImageFont.truetype(c, size)
-    return ImageFont.truetype(
-        "/home/foof/r3drender/osu-std/osu_std_renderer/assets/fonts/Nunito[wght].ttf", size)
+    font = ImageFont.truetype(str(_FONTS / name), max(6, int(size)))
+    rasterize, seen = font.getmask2, {}
+
+    def getmask2(text, mode="", *args, **kw):
+        if mode == "RGBA":                  # colour glyphs depend on the ink
+            return rasterize(text, mode, *args, **kw)
+        kw.pop("ink", None)
+        key = (text, mode, args, tuple(sorted(kw.items())))
+        if key not in seen:
+            if len(seen) >= 4096:
+                seen.clear()
+            seen[key] = rasterize(text, mode, *args, **kw)
+        return seen[key]
+
+    font.getmask2 = getmask2
+    return font
 
 
 # leaderboard palette (Red's spec): score+acc take the GRADE colour, the
@@ -135,27 +146,11 @@ class MergeBoard:
         rows = min(len(entries), top_n)
         self.hh = 30                                    # "showdown!mrgd" header strip
         self.rh = max(16, min(26, (height - 20 - self.hh) // max(1, rows)))
-        self.fmono = _font(True, int(self.rh * 0.72))   # legacy fallback
-        # Type = the site's OWN fonts (Red 2026-07-16, option B): JetBrains
-        # Mono for figures/rank/credit — the exact face the site uses for
-        # numbers + `//` labels — and Sora for names (the site's body face).
-        # TTFs converted from the site's woff2; falls back to _font().
-        _FDIR = "/home/foof/r3drender/mania_ordr/mania_ordr/static/fonts"
-        _JB6 = f"{_FDIR}/JetBrainsMono-600.ttf"
-        _JB4 = f"{_FDIR}/JetBrainsMono-400.ttf"
-        _SORA6 = f"{_FDIR}/Sora-600.ttf"
-
-        def _pf(path, size, mono=False):
-            from PIL import ImageFont
-            try:
-                return ImageFont.truetype(path, max(6, int(size)))
-            except Exception:
-                return _font(mono, max(6, int(size)))
-        self.f_score = _pf(_JB6, self.rh * 0.56, mono=True)
-        self.f_rank = _pf(_JB6, self.rh * 0.50, mono=True)
-        self.fname = _pf(_SORA6, self.rh * 0.56)
-        self.f_acc = _pf(_JB4, self.rh * 0.40, mono=True)
-        self.fcredit = _pf(_JB6, self.hh * 0.36, mono=True)
+        self.f_score = _font("JetBrainsMono-600.ttf", self.rh * 0.56)
+        self.f_rank = _font("JetBrainsMono-600.ttf", self.rh * 0.50)
+        self.fname = _font("Sora-600.ttf", self.rh * 0.56)
+        self.f_acc = _font("JetBrainsMono-400.ttf", self.rh * 0.40)
+        self.fcredit = _font("JetBrainsMono-600.ttf", self.hh * 0.36)
         self._ypos = {}
         self._last_t = None
         # PERF (byte-identical) render caches:
@@ -293,7 +288,7 @@ class MergeBoard:
         # ── credit header ──
         d.text((16, 7), "MADE BY ", font=self.fcredit, fill=(151, 153, 169, 255))
         _wmb = self.fcredit.getlength("MADE BY ")
-        d.text((16 + _wmb, 7), "renderer.r3dwolfie.com", font=self.fcredit,
+        d.text((16 + _wmb, 7), "r3drenderer.com", font=self.fcredit,
                fill=(243, 97, 109, 255))
         d.line([16, self.hh, self.W - 16, self.hh], fill=(255, 255, 255, 24), width=1)
 
@@ -465,7 +460,8 @@ def render_merge(osr_paths, beatmap_dir, output, *,
                  skin_dir=None, default_skin_dir=None,
                  resolution=(1920, 1080), fps=60, max_seconds=None,
                  show_board=False, truncate=None, hitsounds="perfect",
-                 start_seconds=None, breakdown=False, player_colors=None):
+                 start_seconds=None, breakdown=False, player_colors=None,
+                 encoder="auto", encoder_device=None, video_bitrate=None):
     from .replay import parse_replay
     from .beatmap import load_full
     from .cli import find_osu_file
@@ -712,18 +708,16 @@ def render_merge(osr_paths, beatmap_dir, output, *,
             print(f"  audio: music failed: {e}", file=sys.stderr)
     if ref_sim is not None:
         try:
-            from .record.hitsounds import (SampleBank, synth_style_for,
-                                            collect_hitsound_events, mix_hitsounds)
+            from .record.hitsounds import (HIT_CEILING, SampleBank,
+                                           collect_hitsound_events,
+                                           mix_hitsounds, synth_style_for)
             sbank = SampleBank(skin=skin, beatmap_dir=Path(beatmap_dir),
                                use_beatmap_samples=True,
                                synth_style=synth_style_for(skin_dir is not None, False))
             layered = getattr(getattr(skin, "info", None), "layered_hit_sounds", True)
             oneshots, loops = collect_hitsound_events(beatmap, ref_sim, layered=layered)
-            # -8 LU hit ceiling (2026-07-31): the versus/merge path mixed hits
-            # at full x1.0 while the music dropped to -18 LUFS, so hits blasted
-            # ~8 LU over the music. Mirror the solo std path (cli.py HIT_CEILING)
-            # so versus/merge hits match solo std under the -18 music.
-            HIT_CEILING = 0.40
+            # same ceiling as a solo std render, so hits sit alike under the
+            # -18 LUFS music
             st = mix_hitsounds(mixer, sbank, oneshots, loops, speed=speed,
                                start_ms=render_start_ms, gain=HIT_CEILING)
             have_audio = have_audio or st.oneshots > 0
@@ -737,13 +731,14 @@ def render_merge(osr_paths, beatmap_dir, output, *,
         audio_path = Path(output).with_suffix(".audio.wav")
         mixer.write_wav(audio_path)
 
-    encoder = probe_encoder("auto")
+    encoder = probe_encoder(encoder, encoder_device)
     # The frames are yuv420p whenever the renderer converts on the GPU (the
     # default on a Mac); tell ffmpeg, exactly as cli.py does. Without this a
     # merged render fed yuv bytes to a command expecting rgb24.
     from .render import gl as _gl_mod
     cmd = build_ffmpeg_cmd(encoder=encoder, resolution=(w, h), fps=fps,
                            output_path=Path(output), audio_path=audio_path, loudnorm=False,
+                           encoder_device=encoder_device, video_bitrate=video_bitrate,
                            pix_fmt="yuv420p" if _gl_mod._GPU_YUV else "rgb24")
     player = ScenePlayer(scene, end_ms, speed=speed, start_ms=render_start_ms,
                          rate_fn=_breakdown_rate)
@@ -763,11 +758,14 @@ def main(argv=None):
     """CLI entry so the worker can invoke the merge renderer as a SUBPROCESS in
     the osu-std venv (same pattern as StdRenderer → osu_std_renderer CLI)."""
     import argparse
+    from .cli import _bitrate
     ap = argparse.ArgumentParser(
         prog="osu_std_renderer.merge",
         description="showdown!mrgd — N osu!std replays on ONE shared field")
-    ap.add_argument("--replays", required=True,
+    ap.add_argument("--replays", default="",
                     help="comma-separated .osr paths (2-100); all same map + mods")
+    ap.add_argument("--replay", action="append", default=[], metavar="OSR",
+                    help="one .osr path, repeatable; safe for any file name")
     ap.add_argument("--beatmap-dir", required=True, help="dir with the .osu + assets")
     ap.add_argument("--output", required=True, help="output .mp4 path")
     ap.add_argument("--skin", default=None, help="master field skin dir")
@@ -789,9 +787,18 @@ def main(argv=None):
     ap.add_argument("--player-colors", default=None,
                     help="comma-separated per-player cursor hex aligned to "
                          "--replays (empty slot = auto). R3D is always red.")
+    ap.add_argument("--encoder", default="auto",
+                    help="auto, av1, or an ffmpeg encoder name (as in the CLI)")
+    ap.add_argument("--encoder-device", default=None,
+                    help="DRM render node for VAAPI")
+    ap.add_argument("--video-bitrate", type=_bitrate, default=None,
+                    help="override the resolution-scaled bitrate, e.g. 16M")
     args = ap.parse_args(argv)
     w, h = (int(x) for x in args.resolution.lower().split("x"))
     paths = [p.strip() for p in args.replays.split(",") if p.strip()]
+    paths += args.replay
+    if len(paths) < 2:
+        ap.error("need at least two replays")
     pcolors = (args.player_colors.split(",")
                if args.player_colors is not None else None)
     return render_merge(
@@ -800,7 +807,8 @@ def main(argv=None):
         resolution=(w, h), fps=args.fps, max_seconds=args.max_seconds,
         show_board=not args.no_board, hitsounds=args.hitsounds,
         start_seconds=args.start, breakdown=args.breakdown,
-        player_colors=pcolors)
+        player_colors=pcolors, encoder=args.encoder,
+        encoder_device=args.encoder_device, video_bitrate=args.video_bitrate)
 
 
 if __name__ == "__main__":
